@@ -3,4 +3,11 @@
     <string name="takeaphoto_title">Take a Photo</string>
     <string name="takeaphoto_close">Close</string>
     <string name="takeaphoto_swap_camera">Swap Camera</string>
+    <string name="takeaphoto_settings">Post-processing settings</string>
+    <string name="takeaphoto_settings_header">Post-processing</string>
+    <string name="takeaphoto_noise_label">Noise reduction</string>
+    <string name="takeaphoto_ee_label">Edge enhancement</string>
+    <string name="takeaphoto_light_label">Brightness</string>
+    <string name="takeaphoto_saturation_label">Saturation</string>
+    <string name="takeaphoto_contrast_label">Contrast</string>
 </resources>

@@ -39,7 +39,7 @@ fun ImageProxy.toBitmap(mirror: Boolean = false): Bitmap {
         val buffer = planes[0].buffer
         val bytes = ByteArray(buffer.remaining())
         buffer.get(bytes)
-        return decodeOriented(bytes, imageInfo.rotationDegrees, mirror)
+        return decodeOrientedJpeg(bytes, imageInfo.rotationDegrees, mirror)
     } finally {
         close()
     }
@@ -59,13 +59,19 @@ fun Image.toBitmap(
         val buffer = planes[0].buffer
         val bytes = ByteArray(buffer.remaining())
         buffer.get(bytes)
-        return decodeOriented(bytes, sensorOrientation, mirror)
+        return decodeOrientedJpeg(bytes, sensorOrientation, mirror)
     } finally {
         close()
     }
 }
 
-private fun decodeOriented(
+/**
+ * Decodes JPEG [bytes] into a correctly oriented [Bitmap]. Shared entry point for samples that
+ * produce JPEG bytes outside of a camera [Image]/[ImageProxy] (e.g. native post-processing).
+ *
+ * @param mirror flips horizontally (used for front-facing capture).
+ */
+fun decodeOrientedJpeg(
     bytes: ByteArray,
     rotationDegrees: Int,
     mirror: Boolean,

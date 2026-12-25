@@ -48,6 +48,9 @@ class CameraXTakeAPhotoViewModel
         // Guards against a double-tap on Done saving the same photo twice.
         private var isSaving = false
 
+        // Survives lens swaps and retakes so slider adjustments are not lost on state changes.
+        private var params = PostProcessParams()
+
         // The active lens lives in the UiState; read it back out when a transition needs it.
         private val isFrontCamera: Boolean
             get() =
@@ -59,16 +62,24 @@ class CameraXTakeAPhotoViewModel
 
         fun initialize() {
             if (_uiState.value is CameraXTakeAPhotoUiState.Initial) {
-                _uiState.value = CameraXTakeAPhotoUiState.Capturing(isFrontCamera)
+                _uiState.value = CameraXTakeAPhotoUiState.Capturing(isFrontCamera, params)
             }
         }
 
         fun swapCamera() {
-            _uiState.value = CameraXTakeAPhotoUiState.Capturing(!isFrontCamera)
+            _uiState.value = CameraXTakeAPhotoUiState.Capturing(!isFrontCamera, params)
         }
 
         fun resetToCamera() {
-            _uiState.value = CameraXTakeAPhotoUiState.Capturing(isFrontCamera)
+            _uiState.value = CameraXTakeAPhotoUiState.Capturing(isFrontCamera, params)
+        }
+
+        fun updateParams(newParams: PostProcessParams) {
+            params = newParams
+            val state = _uiState.value
+            if (state is CameraXTakeAPhotoUiState.Capturing) {
+                _uiState.value = state.copy(params = newParams)
+            }
         }
 
         fun processImage(bitmap: Bitmap) {
@@ -104,6 +115,6 @@ class CameraXTakeAPhotoViewModel
         }
 
         fun resetError() {
-            _uiState.value = CameraXTakeAPhotoUiState.Capturing(isFrontCamera)
+            _uiState.value = CameraXTakeAPhotoUiState.Capturing(isFrontCamera, params)
         }
     }

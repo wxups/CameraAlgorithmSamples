@@ -17,6 +17,7 @@ package com.android.camerax.takeaphoto
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.ImageFormat
 import android.util.Log
 import androidx.camera.core.CameraControl
 import androidx.camera.core.CameraSelector
@@ -37,7 +38,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.lifecycle.LifecycleOwner
-import com.android.camera.core.image.toBitmap
+import com.android.camera.core.image.decodeOrientedJpeg
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -54,14 +55,17 @@ fun rememberCameraXTakeAPhotoController(
     context: Context,
     lifecycleOwner: LifecycleOwner,
     isFrontCamera: Boolean,
+    params: PostProcessParams,
     onPhotoCaptured: (Bitmap) -> Unit,
 ): CameraXTakeAPhotoController {
     val latestOnPhotoCaptured by rememberUpdatedState(onPhotoCaptured)
+    val latestParams by rememberUpdatedState(params)
     return remember(context, lifecycleOwner, isFrontCamera) {
         CameraXTakeAPhotoController(
             context,
             lifecycleOwner,
             isFrontCamera,
+            params = { latestParams },
             onPhotoCaptured = { latestOnPhotoCaptured(it) },
         )
     }
@@ -72,6 +76,7 @@ class CameraXTakeAPhotoController(
     private val context: Context,
     private val lifecycleOwner: LifecycleOwner,
     val isFrontCamera: Boolean,
+    private val params: () -> PostProcessParams,
     private val onPhotoCaptured: (Bitmap) -> Unit,
 ) {
     private val appContext = context.applicationContext
@@ -86,10 +91,17 @@ class CameraXTakeAPhotoController(
 
     private val cameraExecutor: ExecutorService = Executors.newSingleThreadExecutor()
 
+    // Owns the native algorithm handle; every call below runs on cameraExecutor so init,
+    // processing, and uninit are serialized on one thread.
+    private val postProcessor = ImagePostProcessor()
+
+    // setBufferFormat(YUV_420_888) makes the in-memory takePicture(executor, callback)
+    // path deliver three-plane YUV buffers; the default would be single-plane JPEG.
     private val imageCapture =
         ImageCapture
             .Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+            .setBufferFormat(ImageFormat.YUV_420_888)
             .build()
 
     private val preview =
@@ -100,6 +112,8 @@ class CameraXTakeAPhotoController(
         }
 
     fun openCamera() {
+        // Idempotent: repeated ON_CREATE/ON_RESUME keep the existing handle.
+        cameraExecutor.execute { postProcessor.init() }
         providerScope.launch {
             val provider = ProcessCameraProvider.getInstance(appContext).await()
             cameraProvider = provider
@@ -143,14 +157,23 @@ class CameraXTakeAPhotoController(
             cameraExecutor,
             object : ImageCapture.OnImageCapturedCallback() {
                 override fun onCaptureSuccess(image: ImageProxy) {
-                    // Convert synchronously on the camera executor thread so the proxy is always
-                    // closed (toBitmap() closes it), even if the calling scope is gone.
-                    val bitmap = image.toBitmap(mirror = isFrontCamera)
-                    onPhotoCaptured(bitmap)
+                    try {
+                        // YUV -> NV21 -> algorithm (in place) -> JPEG, all on the camera executor.
+                        val jpeg = postProcessor.processToJpeg(image, params())
+                        val bitmap =
+                            decodeOrientedJpeg(
+                                jpeg,
+                                image.imageInfo.rotationDegrees,
+                                mirror = isFrontCamera,
+                            )
+                        onPhotoCaptured(bitmap)
+                    } finally {
+                        image.close()
+                    }
                 }
 
                 override fun onError(exception: ImageCaptureException) {
-                    Log.e(TAG, "Photo capture failed: \${exception.message}", exception)
+                    Log.e(TAG, "Photo capture failed: ${exception.message}", exception)
                 }
             },
         )
@@ -174,6 +197,9 @@ class CameraXTakeAPhotoController(
     fun release() {
         closeCamera()
         providerScope.cancel()
+        // Queue uninit behind any in-flight capture on the same single thread, then stop
+        // accepting work: FIFO ordering guarantees release never races processing.
+        cameraExecutor.execute { postProcessor.release() }
         cameraExecutor.shutdown()
     }
 }

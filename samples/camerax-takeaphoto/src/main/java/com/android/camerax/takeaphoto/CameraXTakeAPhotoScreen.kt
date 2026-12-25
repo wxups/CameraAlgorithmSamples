@@ -18,6 +18,10 @@ package com.android.camerax.takeaphoto
 import android.graphics.Bitmap
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -30,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -40,16 +45,21 @@ import com.android.camera.core.display.rememberDisplayRotation
 import com.android.camera.core.permissions.CameraPermissions
 import com.android.camera.coreui.controls.CameraControlsBar
 import com.android.camera.coreui.controls.CameraSwitchButton
+import com.android.camera.coreui.controls.ScrimIconButton
 import com.android.camera.coreui.controls.ShutterButton
+import com.android.camera.coreui.controls.ValueSlider
 import com.android.camera.coreui.feedback.ObserveSaveEvents
 import com.android.camera.coreui.overlay.FocusIndicator
 import com.android.camera.coreui.overlay.RuleOfThirdsGrid
+import com.android.camera.coreui.overlay.SettingsHeader
+import com.android.camera.coreui.overlay.SettingsOverlay
 import com.android.camera.coreui.overlay.ViewfinderTopBar
 import com.android.camera.coreui.preview.CapturedImagePreview
 import com.android.camera.coreui.scaffold.CameraApi
 import com.android.camera.coreui.scaffold.CameraSampleScaffold
 import com.android.camera.coreui.state.ErrorView
 import com.android.camera.coreui.state.LoadingView
+import kotlin.math.roundToInt
 
 @Composable
 fun CameraXTakeAPhotoScreen(
@@ -80,8 +90,12 @@ fun CameraXTakeAPhotoScreen(
                 val isFrontCamera =
                     (state as? CameraXTakeAPhotoUiState.PhotoCaptured)?.isFrontCamera
                         ?: (state as CameraXTakeAPhotoUiState.Capturing).isFrontCamera
+                val params =
+                    (state as? CameraXTakeAPhotoUiState.Capturing)?.params ?: PostProcessParams()
                 CapturingContent(
                     isFrontCamera = isFrontCamera,
+                    params = params,
+                    onUpdateParams = viewModel::updateParams,
                     onPhotoCaptured = viewModel::processImage,
                     onSwapCamera = viewModel::swapCamera,
                     onBack = onBack,
@@ -101,6 +115,8 @@ fun CameraXTakeAPhotoScreen(
 @Composable
 private fun BoxScope.CapturingContent(
     isFrontCamera: Boolean,
+    params: PostProcessParams,
+    onUpdateParams: (PostProcessParams) -> Unit,
     onPhotoCaptured: (Bitmap) -> Unit,
     onSwapCamera: () -> Unit,
     onBack: () -> Unit,
@@ -112,10 +128,12 @@ private fun BoxScope.CapturingContent(
             context = context,
             lifecycleOwner = lifecycleOwner,
             isFrontCamera = isFrontCamera,
+            params = params,
             onPhotoCaptured = onPhotoCaptured,
         )
     val displayRotation = rememberDisplayRotation()
     var focusPoint by remember { mutableStateOf<Offset?>(null) }
+    var settingsVisible by remember { mutableStateOf(false) }
 
     LaunchedEffect(displayRotation, controller) {
         controller.updateTargetRotation(displayRotation)
@@ -159,6 +177,13 @@ private fun BoxScope.CapturingContent(
     ViewfinderTopBar(
         title = stringResource(R.string.takeaphoto_title),
         onClose = onBack,
+        actions = {
+            ScrimIconButton(
+                onClick = { settingsVisible = true },
+                imageVector = Icons.Filled.Tune,
+                contentDescription = stringResource(R.string.takeaphoto_settings),
+            )
+        },
     )
 
     CameraControlsBar(
@@ -166,4 +191,56 @@ private fun BoxScope.CapturingContent(
         endSlot = { CameraSwitchButton(onClick = onSwapCamera) },
         center = { ShutterButton(onClick = controller::takePicture) },
     )
+
+    SettingsOverlay(visible = settingsVisible, onDismiss = { settingsVisible = false }) {
+        SettingsHeader(text = stringResource(R.string.takeaphoto_settings_header))
+
+        ValueSlider(
+            label = stringResource(R.string.takeaphoto_noise_label),
+            value = params.noiseLevel.toFloat(),
+            onValueChange = { onUpdateParams(params.copy(noiseLevel = it.roundToInt())) },
+            valueRange = 0f..100f,
+            valueLabel = params.noiseLevel.toString(),
+        )
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        ValueSlider(
+            label = stringResource(R.string.takeaphoto_ee_label),
+            value = params.eeLevel.toFloat(),
+            onValueChange = { onUpdateParams(params.copy(eeLevel = it.roundToInt())) },
+            valueRange = 0f..100f,
+            valueLabel = params.eeLevel.toString(),
+        )
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        ValueSlider(
+            label = stringResource(R.string.takeaphoto_light_label),
+            value = params.lightLevel.toFloat(),
+            onValueChange = { onUpdateParams(params.copy(lightLevel = it.roundToInt())) },
+            valueRange = 0f..100f,
+            valueLabel = params.lightLevel.toString(),
+        )
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        ValueSlider(
+            label = stringResource(R.string.takeaphoto_saturation_label),
+            value = params.saturation,
+            onValueChange = { onUpdateParams(params.copy(saturation = it)) },
+            valueRange = 0f..5f,
+            valueLabel = "%.1f".format(params.saturation),
+        )
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        ValueSlider(
+            label = stringResource(R.string.takeaphoto_contrast_label),
+            value = params.contrast,
+            onValueChange = { onUpdateParams(params.copy(contrast = it)) },
+            valueRange = 0f..5f,
+            valueLabel = "%.1f".format(params.contrast),
+        )
+    }
 }

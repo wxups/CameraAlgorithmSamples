@@ -22,6 +22,7 @@ sealed interface CameraXTakeAPhotoUiState {
 
     data class Capturing(
         val isFrontCamera: Boolean,
+        val params: PostProcessParams = PostProcessParams(),
     ) : CameraXTakeAPhotoUiState
 
     data class PhotoCaptured(
