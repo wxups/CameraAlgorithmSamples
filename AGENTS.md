@@ -49,7 +49,7 @@ Dependency direction is **acyclic**: `app → core-theme + samples`; `samples �
 
 ## Build, run, format
 
-- **JDK 17** toolchain (`jvmToolchain(17)`); **compileSdk / targetSdk 37** (Android 17), **minSdk 23**.
+- **JDK 21** toolchain (`jvmToolchain(21)`); **compileSdk / targetSdk 37** (Android 17), **minSdk 23**.
 - Build everything: `./gradlew assembleDebug` · Install: `./gradlew :app:installDebug`.
 - **Format (required, CI-gated):** `./gradlew spotlessApply` (auto-fix) / `./gradlew spotlessCheck`.
   Spotless = ktlint + the Apache header from `spotless/copyright.kt`. `.editorconfig` sets
