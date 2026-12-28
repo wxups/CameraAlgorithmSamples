@@ -27,12 +27,15 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -59,6 +62,8 @@ import com.android.camera.coreui.scaffold.CameraApi
 import com.android.camera.coreui.scaffold.CameraSampleScaffold
 import com.android.camera.coreui.state.ErrorView
 import com.android.camera.coreui.state.LoadingView
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 @Composable
@@ -101,10 +106,39 @@ fun CameraXTakeAPhotoScreen(
                     onBack = onBack,
                 )
                 if (state is CameraXTakeAPhotoUiState.PhotoCaptured) {
+                    // Pre-decode the compare original off the main thread so a press shows it
+                    // instantly; until it is ready the button stays hidden.
+                    val configuration = LocalConfiguration.current
+                    val minSidePx =
+                        with(LocalDensity.current) {
+                            minOf(configuration.screenWidthDp, configuration.screenHeightDp).dp.roundToPx()
+                        }
+                    val compareBitmap by produceState<Bitmap?>(null, state.compareJpeg) {
+                        value =
+                            state.compareJpeg?.let { jpeg ->
+                                withContext(Dispatchers.Default) {
+                                    decodeCompareBitmap(
+                                        jpeg,
+                                        state.rotationDegrees,
+                                        mirror = state.isFrontCamera,
+                                        minSidePx = minSidePx,
+                                    )
+                                }
+                            }
+                    }
                     CapturedImagePreview(
                         bitmap = state.photoBitmap,
                         onRetake = viewModel::resetToCamera,
                         onDone = { viewModel.saveAndFinish(onBack) },
+                        compareBitmap = compareBitmap,
+                        // Long-pressing Done additionally saves the untouched original; only
+                        // offered when this capture actually produced compare data.
+                        onDoneLongPress =
+                            if (state.compareJpeg != null) {
+                                { viewModel.saveAndFinish(onBack, includeCompare = true) }
+                            } else {
+                                null
+                            },
                     )
                 }
             }
@@ -117,7 +151,7 @@ private fun BoxScope.CapturingContent(
     isFrontCamera: Boolean,
     params: PostProcessParams,
     onUpdateParams: (PostProcessParams) -> Unit,
-    onPhotoCaptured: (Bitmap) -> Unit,
+    onPhotoCaptured: (Bitmap, ByteArray?, Int) -> Unit,
     onSwapCamera: () -> Unit,
     onBack: () -> Unit,
 ) {

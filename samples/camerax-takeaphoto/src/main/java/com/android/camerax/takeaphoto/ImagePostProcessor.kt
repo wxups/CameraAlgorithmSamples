@@ -25,7 +25,16 @@ import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 
 private const val TAG = "ImagePostProcessor"
-private const val JPEG_QUALITY = 95
+private const val JPEG_QUALITY = 100
+
+/**
+ * JPEG outputs of one capture. [compareJpeg] holds the untouched original for the hold-to-compare
+ * review affordance; it is null whenever the algorithm is bypassed (original == processed).
+ */
+class ProcessingResult(
+    val processedJpeg: ByteArray,
+    val compareJpeg: ByteArray?,
+)
 
 /**
  * Owns the native FTZ post-processing handle. All methods must be called on the controller's
@@ -37,7 +46,8 @@ private const val JPEG_QUALITY = 95
  * - handle valid: IPPSetParam + IPPProcess modify the plane buffers in place (zero copy
  *   when the HAL memory is already contiguous NV21, otherwise native repack + write-back),
  *   so native modifications are immediately visible on the JVM side.
- * In every case [processToJpeg] returns JPEG bytes so the capture flow never breaks.
+ * In every case [processToJpeg] returns processed JPEG bytes (plus an optional untouched compare
+ * JPEG) so the capture flow never breaks.
  */
 @Stable
 class ImagePostProcessor {
@@ -63,14 +73,23 @@ class ImagePostProcessor {
 
     /**
      * Converts a YUV_420_888 capture to NV21, optionally runs the algorithm, and encodes JPEG.
+     * When the algorithm is active, an untouched NV21 snapshot is encoded to a second JPEG
+     * before [nativeProcess] overwrites the planes; both encodes run serially on this thread.
      * Does not close [image]; the caller owns closing it.
      */
     fun processToJpeg(
         image: ImageProxy,
         params: PostProcessParams,
-    ): ByteArray {
+    ): ProcessingResult {
         val width = image.width
         val height = image.height
+        // Snapshot first: nativeProcess rewrites the plane buffers in place.
+        val compareJpeg =
+            if (nativeLibLoaded && handle != 0L) {
+                encodeJpeg(repackNv21(image), width, height)
+            } else {
+                null
+            }
         val nv21 =
             if (nativeLibLoaded) {
                 val result =
@@ -102,11 +121,13 @@ class ImagePostProcessor {
             } else {
                 repackNv21(image)
             }
-        val jpeg = ByteArrayOutputStream()
-        YuvImage(nv21, ImageFormat.NV21, width, height, null)
-            .compressToJpeg(Rect(0, 0, width, height), JPEG_QUALITY, jpeg)
-        Log.i(TAG, "processToJpeg: ${width}x$height, algorithm=${handle != 0L}")
-        return jpeg.toByteArray()
+        val jpeg = encodeJpeg(nv21, width, height)
+        Log.i(
+            TAG,
+            "processToJpeg: ${width}x$height, algorithm=${handle != 0L}, " +
+                "jpeg=${jpeg.size}B, compare=${compareJpeg?.size ?: 0}B",
+        )
+        return ProcessingResult(jpeg, compareJpeg)
     }
 
     /** Releases the native handle. Safe to call when never initialized. */
@@ -116,6 +137,17 @@ class ImagePostProcessor {
             Log.i(TAG, "release: algorithm handle $handle released")
             handle = 0L
         }
+    }
+
+    private fun encodeJpeg(
+        nv21: ByteArray,
+        width: Int,
+        height: Int,
+    ): ByteArray {
+        val out = ByteArrayOutputStream()
+        YuvImage(nv21, ImageFormat.NV21, width, height, null)
+            .compressToJpeg(Rect(0, 0, width, height), JPEG_QUALITY, out)
+        return out.toByteArray()
     }
 
     /** Pure-Kotlin YUV_420_888 -> NV21 fallback for devices without the native libraries. */

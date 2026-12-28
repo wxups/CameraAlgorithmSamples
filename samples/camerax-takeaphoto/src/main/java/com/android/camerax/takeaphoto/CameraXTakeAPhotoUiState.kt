@@ -28,6 +28,8 @@ sealed interface CameraXTakeAPhotoUiState {
     data class PhotoCaptured(
         val photoBitmap: Bitmap,
         val isFrontCamera: Boolean,
+        val compareJpeg: ByteArray? = null,
+        val rotationDegrees: Int = 0,
     ) : CameraXTakeAPhotoUiState
 
     data class Error(

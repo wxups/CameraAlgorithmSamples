@@ -56,7 +56,7 @@ fun rememberCameraXTakeAPhotoController(
     lifecycleOwner: LifecycleOwner,
     isFrontCamera: Boolean,
     params: PostProcessParams,
-    onPhotoCaptured: (Bitmap) -> Unit,
+    onPhotoCaptured: (Bitmap, ByteArray?, Int) -> Unit,
 ): CameraXTakeAPhotoController {
     val latestOnPhotoCaptured by rememberUpdatedState(onPhotoCaptured)
     val latestParams by rememberUpdatedState(params)
@@ -66,7 +66,9 @@ fun rememberCameraXTakeAPhotoController(
             lifecycleOwner,
             isFrontCamera,
             params = { latestParams },
-            onPhotoCaptured = { latestOnPhotoCaptured(it) },
+            onPhotoCaptured = { bitmap, compareJpeg, rotation ->
+                latestOnPhotoCaptured(bitmap, compareJpeg, rotation)
+            },
         )
     }
 }
@@ -77,7 +79,7 @@ class CameraXTakeAPhotoController(
     private val lifecycleOwner: LifecycleOwner,
     val isFrontCamera: Boolean,
     private val params: () -> PostProcessParams,
-    private val onPhotoCaptured: (Bitmap) -> Unit,
+    private val onPhotoCaptured: (Bitmap, ByteArray?, Int) -> Unit,
 ) {
     private val appContext = context.applicationContext
 
@@ -159,14 +161,15 @@ class CameraXTakeAPhotoController(
                 override fun onCaptureSuccess(image: ImageProxy) {
                     try {
                         // YUV -> NV21 -> algorithm (in place) -> JPEG, all on the camera executor.
-                        val jpeg = postProcessor.processToJpeg(image, params())
+                        val result = postProcessor.processToJpeg(image, params())
+                        val rotationDegrees = image.imageInfo.rotationDegrees
                         val bitmap =
                             decodeOrientedJpeg(
-                                jpeg,
-                                image.imageInfo.rotationDegrees,
+                                result.processedJpeg,
+                                rotationDegrees,
                                 mirror = isFrontCamera,
                             )
-                        onPhotoCaptured(bitmap)
+                        onPhotoCaptured(bitmap, result.compareJpeg, rotationDegrees)
                     } finally {
                         image.close()
                     }

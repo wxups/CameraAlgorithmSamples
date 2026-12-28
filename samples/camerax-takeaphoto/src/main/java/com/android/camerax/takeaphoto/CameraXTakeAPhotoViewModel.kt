@@ -17,19 +17,27 @@ package com.android.camerax.takeaphoto
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.android.camera.core.media.MediaStoreSaver
 import com.android.camera.coreui.feedback.SaveEvent
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
+
+private const val TAG = "TakeAPhotoViewModel"
+
+// Both the processed photo and the compare original are persisted losslessly (user requirement).
+private const val SAVE_JPEG_QUALITY = 100
 
 @HiltViewModel
 class CameraXTakeAPhotoViewModel
@@ -82,7 +90,11 @@ class CameraXTakeAPhotoViewModel
             }
         }
 
-        fun processImage(bitmap: Bitmap) {
+        fun processImage(
+            bitmap: Bitmap,
+            compareJpeg: ByteArray?,
+            rotationDegrees: Int,
+        ) {
             // Ignore rapid-fire captures: only the active camera view can produce a photo, so a
             // double-tap can't overwrite an already-captured photo or spawn extra work.
             if (_uiState.value !is CameraXTakeAPhotoUiState.Capturing) {
@@ -90,25 +102,57 @@ class CameraXTakeAPhotoViewModel
                 return
             }
             // The controller already decoded/oriented the bitmap and closed the source proxy.
-            _uiState.value = CameraXTakeAPhotoUiState.PhotoCaptured(bitmap, isFrontCamera)
+            _uiState.value =
+                CameraXTakeAPhotoUiState.PhotoCaptured(
+                    photoBitmap = bitmap,
+                    isFrontCamera = isFrontCamera,
+                    compareJpeg = compareJpeg,
+                    rotationDegrees = rotationDegrees,
+                )
         }
 
         /**
          * Persists the captured photo to the gallery, emits a [SaveEvent] for the toast, then runs
          * [onSaved] (typically navigating back). A re-entrancy guard prevents a double-tap on Done
-         * from saving twice.
+         * from saving twice. With [includeCompare] (long-press on Done) the untouched original is
+         * decoded from [CameraXTakeAPhotoUiState.PhotoCaptured.compareJpeg] at full resolution and
+         * saved alongside the processed photo.
          */
-        fun saveAndFinish(onSaved: () -> Unit) {
-            val bitmap = (_uiState.value as? CameraXTakeAPhotoUiState.PhotoCaptured)?.photoBitmap
-            if (bitmap == null) {
+        fun saveAndFinish(
+            onSaved: () -> Unit,
+            includeCompare: Boolean = false,
+        ) {
+            val state = _uiState.value as? CameraXTakeAPhotoUiState.PhotoCaptured
+            if (state == null) {
                 onSaved()
                 return
             }
             if (isSaving) return
             isSaving = true
             viewModelScope.launch {
-                val uri = MediaStoreSaver.saveBitmap(context, bitmap)
-                _events.send(if (uri != null) SaveEvent.Saved else SaveEvent.Failed)
+                val uri = MediaStoreSaver.saveBitmap(context, state.photoBitmap, quality = SAVE_JPEG_QUALITY)
+                var compareOk = true
+                val compareJpeg = state.compareJpeg
+                if (includeCompare && compareJpeg != null) {
+                    val compareBitmap =
+                        withContext(Dispatchers.Default) {
+                            decodeCompareBitmapFullSize(
+                                compareJpeg,
+                                state.rotationDegrees,
+                                mirror = state.isFrontCamera,
+                            )
+                        }
+                    val compareUri =
+                        compareBitmap?.let { bitmap ->
+                            MediaStoreSaver
+                                .saveBitmap(context, bitmap, quality = SAVE_JPEG_QUALITY)
+                                .also { bitmap.recycle() }
+                        }
+                    compareOk = compareUri != null
+                    Log.i(TAG, "saveAndFinish: compare original saved, uri=$compareUri")
+                }
+                Log.i(TAG, "saveAndFinish: processed=$uri, includeCompare=$includeCompare, compareOk=$compareOk")
+                _events.send(if (uri != null && compareOk) SaveEvent.Saved else SaveEvent.Failed)
                 isSaving = false
                 onSaved()
             }

@@ -18,6 +18,7 @@
     <string name="review_retake">Retake</string>
     <string name="review_done">Done</string>
     <string name="review_dimensions">%1$d × %2$d</string>
+    <string name="review_hold_to_compare">Hold to compare with the original</string>
     <string name="state_unknown_error">Something went wrong</string>
     <string name="state_retry">Retry</string>
     <string name="state_unsupported_title">Not supported on this device</string>
