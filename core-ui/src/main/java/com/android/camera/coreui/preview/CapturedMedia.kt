@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import com.android.camera.core.image.downscaleForDisplay
 import com.android.camera.coreui.R
 import com.android.camera.coreui.overlay.ViewfinderTopBar
 import com.android.camera.coreui.widget.VideoPlayer
@@ -92,7 +93,10 @@ fun CapturedImagePreview(
     onDoneLongPress: (() -> Unit)? = null,
 ) {
     var showCompare by remember(compareBitmap) { mutableStateOf(false) }
-    val displayedBitmap = if (showCompare && compareBitmap != null) compareBitmap else bitmap
+    val sourceBitmap = if (showCompare && compareBitmap != null) compareBitmap else bitmap
+    // Full-resolution 50MP bitmaps exceed the hardware Canvas draw limit; show a scaled copy
+    // while the dimension pill and saving keep using the original.
+    val displayedBitmap = remember(sourceBitmap) { sourceBitmap.downscaleForDisplay() }
     Box(
         modifier =
             modifier

@@ -18,7 +18,13 @@ package com.android.camerax.takeaphoto
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.ImageFormat
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.params.StreamConfigurationMap
 import android.util.Log
+import android.util.Size
+import android.view.Surface
+import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.CameraControl
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
@@ -28,6 +34,8 @@ import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.core.SurfaceOrientedMeteringPointFactory
 import androidx.camera.core.SurfaceRequest
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
@@ -49,6 +57,9 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 private const val TAG = "CameraXController"
+
+// "50M" class sensors expose 8160x6120 / 8192x6144 etc.; accept anything >= 48 megapixels.
+private const val ULTRA_HIGH_RES_MIN_PIXELS = 48_000_000L
 
 @Composable
 fun rememberCameraXTakeAPhotoController(
@@ -99,12 +110,10 @@ class CameraXTakeAPhotoController(
 
     // setBufferFormat(YUV_420_888) makes the in-memory takePicture(executor, callback)
     // path deliver three-plane YUV buffers; the default would be single-plane JPEG.
-    private val imageCapture =
-        ImageCapture
-            .Builder()
-            .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-            .setBufferFormat(ImageFormat.YUV_420_888)
-            .build()
+    // Rebuilt per openCamera so the resolution target can follow the active lens; the last
+    // rotation set from the Screen is re-applied to every rebuild.
+    private var targetRotation = Surface.ROTATION_0
+    private var imageCapture = buildImageCapture(null)
 
     private val preview =
         Preview.Builder().build().apply {
@@ -133,6 +142,9 @@ class CameraXTakeAPhotoController(
                     .requireLensFacing(lensFacing)
                     .build()
 
+            val ultraHighResSize = findUltraHighResSize(provider, cameraSelector)
+            imageCapture = buildImageCapture(ultraHighResSize)
+
             try {
                 provider.unbindAll()
                 val camera =
@@ -145,11 +157,102 @@ class CameraXTakeAPhotoController(
                 cameraControl = camera.cameraControl
             } catch (exc: Exception) {
                 Log.e(TAG, "Use case binding failed", exc)
+                if (ultraHighResSize != null) {
+                    // A listed 50M size can still be unbindable alongside Preview on this
+                    // device; fall back to the default resolution and retry once.
+                    imageCapture = buildImageCapture(null)
+                    try {
+                        provider.unbindAll()
+                        val camera =
+                            provider.bindToLifecycle(
+                                lifecycleOwner,
+                                cameraSelector,
+                                preview,
+                                imageCapture,
+                            )
+                        cameraControl = camera.cameraControl
+                    } catch (retryExc: Exception) {
+                        Log.e(TAG, "Default-resolution rebinding failed", retryExc)
+                    }
+                }
             }
         }
     }
 
+    private fun buildImageCapture(targetSize: Size?): ImageCapture =
+        ImageCapture
+            .Builder()
+            .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+            .setBufferFormat(ImageFormat.YUV_420_888)
+            .apply {
+                if (targetSize != null) {
+                    setResolutionSelector(
+                        ResolutionSelector
+                            .Builder()
+                            // 50M sizes usually sit in the slow (>20fps) high-resolution
+                            // list on BURST_CAPTURE devices; this mode lets CameraX pick them.
+                            .setAllowedResolutionMode(
+                                ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE,
+                            ).setResolutionStrategy(
+                                ResolutionStrategy(
+                                    targetSize,
+                                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
+                                ),
+                            ).build(),
+                    )
+                }
+            }.build()
+            .also { it.targetRotation = targetRotation }
+
+    /**
+     * Largest >= 48MP size present in both the YUV_420_888 and JPEG output lists of the active
+     * lens (the capture pipeline needs YUV, the intersection keeps it a real photo size), or
+     * null when the lens has no such size and the default resolution should be kept.
+     *
+     * Both the regular and the high-resolution (slower than 20fps) output lists are consulted:
+     * on BURST_CAPTURE devices the framework hides sizes like 8192x6144 from getOutputSizes()
+     * and only reports them through getHighResolutionOutputSizes().
+     */
+    @OptIn(ExperimentalCamera2Interop::class)
+    private fun findUltraHighResSize(
+        provider: ProcessCameraProvider,
+        cameraSelector: CameraSelector,
+    ): Size? {
+        val size =
+            runCatching {
+                val camera2Info = Camera2CameraInfo.from(provider.getCameraInfo(cameraSelector))
+                val streamMap =
+                    camera2Info.getCameraCharacteristic(
+                        CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP,
+                    ) ?: return@runCatching null
+                val yuvSizes = allOutputSizes(streamMap, ImageFormat.YUV_420_888)
+                val jpegSizes = allOutputSizes(streamMap, ImageFormat.JPEG).toSet()
+                Log.i(
+                    TAG,
+                    "Stream sizes: yuvMax=${yuvSizes.maxByOrNull { it.width.toLong() * it.height }}" +
+                        ", jpegMax=${jpegSizes.maxByOrNull { it.width.toLong() * it.height }}",
+                )
+                yuvSizes
+                    .filter {
+                        it in jpegSizes && it.width.toLong() * it.height >= ULTRA_HIGH_RES_MIN_PIXELS
+                    }.maxByOrNull { it.width.toLong() * it.height }
+            }.onFailure {
+                Log.w(TAG, "Ultra-high-res size query failed", it)
+            }.getOrNull()
+        Log.i(TAG, "Ultra-high-res capture target: ${size ?: "none, using default resolution"}")
+        return size
+    }
+
+    /** Regular plus high-resolution output sizes; the latter list is null without BURST_CAPTURE. */
+    private fun allOutputSizes(
+        streamMap: StreamConfigurationMap,
+        format: Int,
+    ): List<Size> =
+        streamMap.getOutputSizes(format).orEmpty().toList() +
+            streamMap.getHighResolutionOutputSizes(format).orEmpty()
+
     fun updateTargetRotation(rotation: Int) {
+        targetRotation = rotation
         imageCapture.targetRotation = rotation
         preview.targetRotation = rotation
     }

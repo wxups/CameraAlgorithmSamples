@@ -20,6 +20,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.Image
 import androidx.camera.core.ImageProxy
+import kotlin.math.sqrt
 
 /*
  * Shared JPEG decode + orient helpers so every photo sample stops re-implementing the same
@@ -86,4 +87,23 @@ fun decodeOrientedJpeg(
     return Bitmap
         .createBitmap(original, 0, 0, original.width, original.height, matrix, true)
         .also { rotated -> if (rotated !== original) original.recycle() }
+}
+
+/**
+ * Returns a copy small enough for on-screen display, or the receiver when already small enough.
+ *
+ * A hardware-accelerated Canvas refuses to draw bitmaps over 100MB ("trying to draw too large
+ * bitmap"), which a full-resolution 50MP capture (201MB in ARGB_8888) exceeds. The original is
+ * left untouched so saving still writes the full-resolution photo.
+ */
+fun Bitmap.downscaleForDisplay(maxPixels: Int = 16_000_000): Bitmap {
+    val pixels = width.toLong() * height
+    if (pixels <= maxPixels) return this
+    val scale = sqrt(maxPixels.toDouble() / pixels)
+    return Bitmap.createScaledBitmap(
+        this,
+        (width * scale).toInt().coerceAtLeast(1),
+        (height * scale).toInt().coerceAtLeast(1),
+        true,
+    )
 }
