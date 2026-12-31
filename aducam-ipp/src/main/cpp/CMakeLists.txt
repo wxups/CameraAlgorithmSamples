@@ -13,7 +13,7 @@
 # limitations under the License.
 
 cmake_minimum_required(VERSION 3.22.1)
-project(ippjni C)
+project(aducam_ipp_jni C)
 
 # Prebuilt FTZ post-processing algorithm; its DT_NEEDED entries pull in
 # libFTZCommonUtils.so and libcrypto.so from the same jniLibs directory.
@@ -21,6 +21,6 @@ add_library(FTZPostProcess SHARED IMPORTED)
 set_target_properties(FTZPostProcess PROPERTIES
     IMPORTED_LOCATION ${CMAKE_CURRENT_SOURCE_DIR}/../jniLibs/${ANDROID_ABI}/libFTZPostProcess.so)
 
-add_library(ippjni SHARED ipp_jni.c)
-target_include_directories(ippjni PRIVATE include)
-target_link_libraries(ippjni FTZPostProcess log)
+add_library(aducam_ipp_jni SHARED aducam_ipp_jni.c)
+target_include_directories(aducam_ipp_jni PRIVATE include)
+target_link_libraries(aducam_ipp_jni FTZPostProcess log)

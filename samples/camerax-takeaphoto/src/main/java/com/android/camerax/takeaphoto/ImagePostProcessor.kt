@@ -21,8 +21,9 @@ import android.graphics.YuvImage
 import android.util.Log
 import androidx.camera.core.ImageProxy
 import androidx.compose.runtime.Stable
+import com.abupdate.aducam.ipp.ImagePostProcess
 import java.io.ByteArrayOutputStream
-import java.nio.ByteBuffer
+import com.abupdate.aducam.ipp.ImageFormat as IppImageFormat
 
 private const val TAG = "ImagePostProcessor"
 private const val JPEG_QUALITY = 100
@@ -37,44 +38,51 @@ class ProcessingResult(
 )
 
 /**
- * Owns the native FTZ post-processing handle. All methods must be called on the controller's
+ * Adapter over the standalone aducam-ipp SDK. All methods must be called on the controller's
  * single camera executor so init, per-capture processing, and uninit are strictly serialized.
  *
  * Degradation ladder:
- * - native libs unavailable (unsupported ABI): pure-Kotlin NV21 repack, no algorithm.
- * - libs loaded but init failed (e.g. invalid license): planes pass through untouched.
- * - handle valid: IPPSetParam + IPPProcess modify the plane buffers in place (zero copy
- *   when the HAL memory is already contiguous NV21, otherwise native repack + write-back),
- *   so native modifications are immediately visible on the JVM side.
+ * - SDK class loading fails (unsupported ABI): pure-Kotlin NV21 repack, no algorithm.
+ * - SDK loaded but init failed (e.g. invalid license): frames pass through untouched.
+ * - algorithm ready: the repacked NV21 array is processed in place by the SDK.
  * In every case [processToJpeg] returns processed JPEG bytes (plus an optional untouched compare
  * JPEG) so the capture flow never breaks.
  */
 @Stable
 class ImagePostProcessor {
-    private var handle: Long = 0L
+    private var sdk: ImagePostProcess? = null
+    private var algorithmReady = false
 
     /**
-     * Initializes the algorithm from a license file path (empty = no license yet, the
-     * native layer passes NULL). Idempotent: a live handle is kept as-is.
+     * Initializes the algorithm from a license file path. With no license (empty
+     * path) the FTZ library runs in demo mode: processing is applied but the
+     * output carries a DEMO watermark. Idempotent: a ready algorithm is kept as-is.
      */
     fun init(licenseFilePath: String = "") {
-        if (!nativeLibLoaded) {
-            Log.w(TAG, "init: native libs unavailable, captures will bypass the algorithm")
-            return
+        if (sdk == null) {
+            sdk =
+                try {
+                    ImagePostProcess()
+                } catch (t: Throwable) {
+                    // Static initializer throws ExceptionInInitializerError on unsupported ABIs.
+                    Log.w(TAG, "init: aducam-ipp unavailable, captures will bypass the algorithm", t)
+                    null
+                }
         }
-        if (handle != 0L) return
-        handle = nativeInit(licenseFilePath)
-        if (handle == 0L) {
+        val sdk = sdk ?: return
+        if (algorithmReady) return
+        algorithmReady = sdk.init(licenseFilePath) == ImagePostProcess.RESULT_OK
+        if (!algorithmReady) {
             Log.w(TAG, "init: algorithm init failed (license file empty/invalid), captures will bypass it")
         } else {
-            Log.i(TAG, "init: algorithm ready (handle=$handle)")
+            Log.i(TAG, "init: algorithm ready")
         }
     }
 
     /**
      * Converts a YUV_420_888 capture to NV21, optionally runs the algorithm, and encodes JPEG.
-     * When the algorithm is active, an untouched NV21 snapshot is encoded to a second JPEG
-     * before [nativeProcess] overwrites the planes; both encodes run serially on this thread.
+     * When the algorithm is active, the untouched NV21 array is encoded to a second JPEG
+     * before the SDK rewrites it in place; both encodes run serially on this thread.
      * Does not close [image]; the caller owns closing it.
      */
     fun processToJpeg(
@@ -83,59 +91,39 @@ class ImagePostProcessor {
     ): ProcessingResult {
         val width = image.width
         val height = image.height
-        // Snapshot first: nativeProcess rewrites the plane buffers in place.
-        val compareJpeg =
-            if (nativeLibLoaded && handle != 0L) {
-                encodeJpeg(repackNv21(image), width, height)
-            } else {
-                null
+        val nv21 = repackNv21(image)
+        val activeSdk = if (algorithmReady) sdk else null
+        // Snapshot first: the SDK processes the array in place.
+        val compareJpeg = activeSdk?.let { encodeJpeg(nv21, width, height) }
+        if (activeSdk != null) {
+            activeSdk.setParam(
+                params.noiseLevel,
+                params.eeLevel,
+                params.lightLevel,
+                params.saturation,
+                params.contrast,
+            )
+            val result = activeSdk.process(IppImageFormat.NV21, width, height, nv21)
+            if (result != ImagePostProcess.RESULT_OK) {
+                Log.w(TAG, "processToJpeg: SDK returned $result, frame left untouched")
             }
-        val nv21 =
-            if (nativeLibLoaded) {
-                val result =
-                    nativeProcess(
-                        handle,
-                        image.planes[0].buffer,
-                        image.planes[1].buffer,
-                        image.planes[2].buffer,
-                        width,
-                        height,
-                        image.planes[0].rowStride,
-                        image.planes[1].rowStride,
-                        image.planes[1].pixelStride,
-                        params.noiseLevel,
-                        params.eeLevel,
-                        params.lightLevel,
-                        params.saturation,
-                        params.contrast,
-                    )
-                if (result == 1) {
-                    // Contiguous NV21 processed in place: one bulk copy for the YuvImage encoder.
-                    val yBuffer = image.planes[0].buffer
-                    yBuffer.position(0)
-                    ByteArray(width * height * 3 / 2).also { yBuffer.get(it) }
-                } else {
-                    // 0: planes written back (or bypassed); -1: native failed, planes untouched.
-                    repackNv21(image)
-                }
-            } else {
-                repackNv21(image)
-            }
+        }
         val jpeg = encodeJpeg(nv21, width, height)
         Log.i(
             TAG,
-            "processToJpeg: ${width}x$height, algorithm=${handle != 0L}, " +
+            "processToJpeg: ${width}x$height, algorithm=$algorithmReady, " +
                 "jpeg=${jpeg.size}B, compare=${compareJpeg?.size ?: 0}B",
         )
         return ProcessingResult(jpeg, compareJpeg)
     }
 
-    /** Releases the native handle. Safe to call when never initialized. */
+    /** Releases the SDK handle. Safe to call when never initialized. */
     fun release() {
-        if (handle != 0L) {
-            nativeUninit(handle)
-            Log.i(TAG, "release: algorithm handle $handle released")
-            handle = 0L
+        val sdk = sdk ?: return
+        if (algorithmReady) {
+            sdk.uninit()
+            algorithmReady = false
+            Log.i(TAG, "release: algorithm handle released")
         }
     }
 
@@ -150,7 +138,7 @@ class ImagePostProcessor {
         return out.toByteArray()
     }
 
-    /** Pure-Kotlin YUV_420_888 -> NV21 fallback for devices without the native libraries. */
+    /** YUV_420_888 -> packed NV21 honoring the plane strides; the SDK's required input layout. */
     private fun repackNv21(image: ImageProxy): ByteArray {
         val width = image.width
         val height = image.height
@@ -177,39 +165,5 @@ class ImagePostProcessor {
             }
         }
         return nv21
-    }
-
-    private external fun nativeInit(licenseFilePath: String): Long
-
-    /** Returns 1 = contiguous NV21 in place, 0 = repack/write-back (or bypass), -1 = failure. */
-    private external fun nativeProcess(
-        handle: Long,
-        yPlane: ByteBuffer,
-        uPlane: ByteBuffer,
-        vPlane: ByteBuffer,
-        width: Int,
-        height: Int,
-        yRowStride: Int,
-        uvRowStride: Int,
-        uvPixelStride: Int,
-        noiseLevel: Int,
-        eeLevel: Int,
-        lightLevel: Int,
-        saturation: Float,
-        contrast: Float,
-    ): Int
-
-    private external fun nativeUninit(handle: Long)
-
-    companion object {
-        private val nativeLibLoaded: Boolean =
-            runCatching {
-                // Loading the algorithm lib resolves libFTZCommonUtils.so and libcrypto.so
-                // from the same APK lib directory via its DT_NEEDED entries.
-                System.loadLibrary("FTZPostProcess")
-                System.loadLibrary("ippjni")
-            }.onFailure {
-                Log.w(TAG, "Native post-processing libs unavailable: ${it.message}")
-            }.isSuccess
     }
 }

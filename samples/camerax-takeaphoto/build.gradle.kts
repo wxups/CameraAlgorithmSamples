@@ -29,23 +29,14 @@ android {
         compose = true
     }
 
-    ndkVersion = "28.2.13676358"
-
     defaultConfig {
         minSdk = 23
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         consumerProguardFiles("consumer-rules.pro")
 
         ndk {
-            // The FTZ post-processing SDK only ships arm libraries.
+            // The aducam-ipp SDK only ships arm libraries; keep the whole APK arm-only.
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
-        }
-    }
-
-    externalNativeBuild {
-        cmake {
-            path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
         }
     }
 
@@ -84,4 +75,7 @@ dependencies {
     // Shared camera scaffolding (re-exports camera libs).
     implementation(project(":core-camera"))
     implementation(project(":core-ui"))
+
+    // Standalone FTZ post-processing SDK (packaged as a releasable AAR).
+    implementation(project(":aducam-ipp"))
 }
